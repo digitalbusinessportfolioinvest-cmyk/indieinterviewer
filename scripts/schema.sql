@@ -181,3 +181,12 @@ CREATE TABLE IF NOT EXISTS change_requests (
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS change_requests_interview_idx ON change_requests (interview_id);
+
+-- Clarification round: questions the interviewer asks about unclear answers before the founder finishes
+-- (or later, by email, on an interview already sent). Each: {questionId, question, answer?, skipped?}.
+ALTER TABLE interviews ADD COLUMN IF NOT EXISTS clarifications JSONB;
+-- 'live' while asked inside the interview, 'email' while open on a finished interview, NULL otherwise.
+ALTER TABLE interviews ADD COLUMN IF NOT EXISTS clarify_mode TEXT;
+ALTER TABLE messages DROP CONSTRAINT IF EXISTS messages_kind_check;
+ALTER TABLE messages ADD CONSTRAINT messages_kind_check
+  CHECK (kind IN ('welcome','question','followup','answer','deep_intro','closing','note','clarify','clarify_answer'));

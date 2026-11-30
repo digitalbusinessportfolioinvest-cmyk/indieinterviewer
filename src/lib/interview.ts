@@ -1,5 +1,5 @@
 import { db } from "./db";
-import { judgeAnswer, rewriteHeadings, editAnswers, polishEdition, writeIntro, englishOnly, looksSpanish, type Intro } from "./llm";
+import { judgeAnswer, rewriteHeadings, editAnswers, polishEdition, writeIntro, englishOnly, looksSpanish, findClarifications, reconcileChecklist, applyClarifications, type Intro, type Checklist, type Doubt } from "./llm";
 import { sendCompletedToAdmins, sendDraftFailedToAdmins, sendDraftForReview } from "./emails";
 import { randomToken } from "./tokens";
 import { introFormat } from "./formats";
@@ -29,7 +29,9 @@ export type Interview = {
   published_at: Date | null;
   homepage_url: string | null;
   review_token: string | null;
-  closing_step: "photo" | "review_ask" | "review";
+  closing_step: "photo" | "clarify" | "review_ask" | "review";
+  clarifications: Clarification[] | null;
+  clarify_mode: "live" | "email" | null;
   screenshot_error: string | null;
   publication_date: string | null;
   completed_at: Date | null;
@@ -76,7 +78,12 @@ export type Draft = {
   /** Changes made by the final review pass. */
   polishNotes?: string[];
   links?: LinkCheck[];
+  /** One coherent editor's checklist for the final text (replaces pending, gaps, item notes and polishNotes in the emails). */
+  checklist?: Checklist;
 };
+
+/** A question the interviewer asks about an unclear point, before the founder finishes or later by email. */
+export type Clarification = { questionId: number; question: string; answer?: string; skipped?: boolean };
 
 export type Message = { id: number; role: "interviewer" | "founder"; kind: string; content: string; question_id: number | null };
 
@@ -167,6 +174,7 @@ export async function submitAnswer(token: string, rawText: string): Promise<Subm
   const sql = db();
   const i = await getInterviewByToken(token);
   if (!i) return { ok: false, error: "Interview not found." };
+  if (i.clarify_mode && openClarification(i)) return answerClarification(i, text);
   if (i.status !== "in_progress") return { ok: false, error: "This interview is not open for answers." };
 
   const questions = await getQuestions(i.questionnaire_id);
@@ -277,10 +285,186 @@ export async function closingStep(token: string, action: "photo_done" | "photo_s
     return { ok: true };
   }
   if (i.closing_step !== "photo") return { ok: true };
+  // Claim the step first so a double click doesn't start two clarification rounds.
+  const [claimed] = await sql`UPDATE interviews SET closing_step = 'clarify', updated_at = now() WHERE id = ${i.id} AND closing_step = 'photo' RETURNING id`;
+  if (!claimed) return { ok: true };
   await addMessage(i.id, "founder", "note", action === "photo_done" ? "Done with the images." : "No photo, thanks.");
+  const questionsToAsk = await clarificationsFor(i).catch((err) => {
+    // If the model is unavailable the founder is not held up: the editor's checklist will carry the doubts instead.
+    console.error("[clarify] skipped:", err instanceof Error ? err.message : err);
+    return [] as Clarification[];
+  });
+  if (questionsToAsk.length) {
+    await sql`UPDATE interviews SET clarifications = ${sql.json(questionsToAsk as never)}, clarify_mode = 'live', updated_at = now() WHERE id = ${i.id}`;
+    await addMessage(i.id, "interviewer", "note", CLARIFY_INTRO_LIVE(questionsToAsk.length));
+    await addMessage(i.id, "interviewer", "clarify", questionsToAsk[0].question, questionsToAsk[0].questionId);
+    return { ok: true };
+  }
   await addMessage(i.id, "interviewer", "note", REVIEW_ASK);
   await sql`UPDATE interviews SET closing_step = 'review_ask', updated_at = now() WHERE id = ${i.id}`;
   return { ok: true };
+}
+
+const CLARIFY_INTRO_LIVE = (n: number) =>
+  `Before you send it, ${n === 1 ? "one quick question" : `${n} quick questions`} so we publish exactly what you mean and don't have to guess. Reply "skip" to any you'd rather leave as it is.`;
+const CLARIFY_DONE_EMAIL = "Thank you, that's everything we needed. We'll update the edition with your answers and send it to you for approval.";
+
+function openClarification(i: Pick<Interview, "clarifications">) {
+  return (i.clarifications ?? []).find((c) => c.answer === undefined && !c.skipped) ?? null;
+}
+
+/** Conversation per question (question, follow-ups, clarifications and every founder reply), as the editing steps read it. */
+async function conversations(interviewId: number) {
+  const msgs = await db()`SELECT question_id, role, kind, content FROM messages WHERE interview_id = ${interviewId} AND question_id IS NOT NULL ORDER BY id`;
+  const conv = new Map<number, { role: string; text: string }[]>();
+  for (const m of msgs) {
+    const role = m.role === "founder"
+      ? (m.kind === "clarify_answer" ? "founder (reply to clarification)" : "founder")
+      : m.kind === "followup" ? "interviewer follow-up" : m.kind === "clarify" ? "interviewer clarification question" : "interviewer question";
+    conv.set(m.question_id, [...(conv.get(m.question_id) ?? []), { role, text: m.content }]);
+  }
+  return conv;
+}
+
+/** Asks the model what in the finished answers is unclear enough to need the founder. */
+async function clarificationsFor(i: Interview): Promise<Clarification[]> {
+  const b = await brandForQuestionnaire(i.questionnaire_id);
+  const answers = (await getAnswers(i.id)).filter((a) => !a.skipped && a.text.trim());
+  if (!answers.length) return [];
+  const conv = await conversations(i.id);
+  const found = await findClarifications({
+    interviewId: i.id,
+    newsletter: { name: b.name, about: b.about },
+    founder: i.founder_name,
+    company: i.company,
+    today: new Date().toISOString().slice(0, 10),
+    items: answers.map((a) => ({ id: a.question_id, layer: a.layer, question: a.prompt, answer: a.text, conversation: conv.get(a.question_id) ?? [] })),
+  });
+  return found.map((f) => ({ questionId: f.questionId, question: f.question }));
+}
+
+/** One founder reply to the open clarification question; moves to the next one or closes the round. */
+async function answerClarification(i: Interview, text: string): Promise<SubmitResult> {
+  const sql = db();
+  const list = [...(i.clarifications ?? [])];
+  const k = list.findIndex((c) => c.answer === undefined && !c.skipped);
+  if (k === -1) return { ok: false, error: "There is no open question." };
+  if (i.clarify_mode === "live" && i.status !== "in_progress") return { ok: false, error: "This interview is not open for answers." };
+  const c = list[k];
+  const skipped = isSkip(text);
+  await addMessage(i.id, "founder", "clarify_answer", text, c.questionId);
+  list[k] = skipped ? { ...c, skipped: true } : { ...c, answer: text };
+  // During the interview the reply also joins the saved answer, like a follow-up reply, so the founder sees it on the review screen.
+  if (!skipped && i.clarify_mode === "live") {
+    await sql`UPDATE answers SET text = CASE WHEN text = '' THEN ${text} ELSE text || E'\n\n' || ${text} END, updated_at = now()
+      WHERE interview_id = ${i.id} AND question_id = ${c.questionId}`;
+  }
+  const next = list.find((x) => x.answer === undefined && !x.skipped);
+  if (next) {
+    await sql`UPDATE interviews SET clarifications = ${sql.json(list as never)}, updated_at = now() WHERE id = ${i.id}`;
+    await addMessage(i.id, "interviewer", "clarify", next.question, next.questionId);
+    return { ok: true };
+  }
+  if (i.clarify_mode === "live") {
+    await sql`UPDATE interviews SET clarifications = ${sql.json(list as never)}, clarify_mode = NULL, closing_step = 'review_ask', updated_at = now() WHERE id = ${i.id}`;
+    await addMessage(i.id, "interviewer", "note", `Thanks, that's all clear. ${REVIEW_ASK}`);
+    return { ok: true };
+  }
+  await sql`UPDATE interviews SET clarifications = ${sql.json(list as never)}, clarify_mode = NULL, updated_at = now() WHERE id = ${i.id}`;
+  await addMessage(i.id, "interviewer", "note", CLARIFY_DONE_EMAIL);
+  void mergeEmailClarifications(i.id).catch((err) => console.error("[clarify] merge failed:", err));
+  return { ok: true };
+}
+
+/** Opens a clarification round by email on an interview already sent: the questions appear on the founder's interview page. */
+export async function openEmailClarifications(interviewId: number): Promise<SubmitResult> {
+  const sql = db();
+  const i = await getInterviewById(interviewId);
+  if (!i) return { ok: false, error: "Interview not found." };
+  if (i.status === "in_progress" || i.status === "invited") return { ok: false, error: "The founder is still in the interview; questions are asked there." };
+  const first = openClarification(i);
+  if (!first) return { ok: false, error: "There are no unanswered clarification questions." };
+  if (i.clarify_mode === "email") return { ok: true };
+  const n = (i.clarifications ?? []).filter((c) => c.answer === undefined && !c.skipped).length;
+  await sql`UPDATE interviews SET clarify_mode = 'email', updated_at = now() WHERE id = ${i.id}`;
+  await addMessage(i.id, "interviewer", "note",
+    `Thanks again for your interview. While preparing it for publication we found ${n === 1 ? "one point" : `${n} points`} we'd rather confirm with you than guess. Reply "skip" to any you'd rather leave as it is.`);
+  await addMessage(i.id, "interviewer", "clarify", first.question, first.questionId);
+  return { ok: true };
+}
+
+/** Clarifications answered after the draft exists: each answer is updated with the smallest change, then the checklist is rebuilt and the admins get the new edition. */
+export async function mergeEmailClarifications(interviewId: number) {
+  const sql = db();
+  const i = await getInterviewById(interviewId);
+  if (!i?.draft) return;
+  const answered = (i.clarifications ?? []).filter((c) => c.answer !== undefined);
+  const byItem = new Map<number, { question: string; answer: string }[]>();
+  for (const c of answered) byItem.set(c.questionId, [...(byItem.get(c.questionId) ?? []), { question: c.question, answer: c.answer! }]);
+  const items = i.draft.items;
+  const notes: string[] = [];
+  let unresolved: string[] = [];
+  if (byItem.size) {
+    const res = await applyClarifications({
+      interviewId,
+      items: items.filter((it) => byItem.has(it.questionId)).map((it) => ({
+        id: it.questionId, heading: it.heading, answer: it.answer, original: it.sourceAnswer ?? it.answer, clarifications: byItem.get(it.questionId)!,
+      })),
+    }).catch((err) => {
+      // The model is unavailable: nothing is changed and every answer goes to the checklist to apply by hand.
+      console.error("[clarify] apply failed:", err instanceof Error ? err.message : err);
+      return {
+        items: new Map<number, { answer: string; note: string }>(),
+        unresolved: answered.map((c) => `${headingOf(items, c.questionId)}: founder answered "${c.question}" with "${c.answer}" (not applied, do it by hand)`),
+      };
+    });
+    unresolved = res.unresolved;
+    for (const it of items) {
+      const r = res.items.get(it.questionId);
+      if (!r || r.answer === it.answer) continue;
+      if (!it.sourceAnswer) { it.sourceAnswer = it.answer; it.sourceMode = "edited"; }
+      it.answer = r.answer;
+      const note = `Clarified by the founder${r.note ? `: ${r.note}` : ""}`;
+      it.notes = [...(it.notes ?? []), note];
+      notes.push(`${it.heading}: ${note}`);
+    }
+  }
+  const skipped = (i.clarifications ?? []).filter((c) => c.skipped);
+  const draft = i.draft;
+  const prev = draft.checklist ?? { pending: draft.pending ?? [], doubts: [], gaps: draft.gaps ?? [], edits: [] };
+  try {
+    draft.checklist = await reconcileChecklist({
+      interviewId,
+      items: items.map((it) => ({ id: it.questionId, heading: it.heading, answer: it.answer, original: it.sourceAnswer ?? it.answer })),
+      candidates: {
+        pending: prev.pending,
+        doubts: [...prev.doubts, ...unresolved, ...skipped.map((c) => `${headingOf(items, c.questionId)}: founder preferred not to clarify (${c.question})`)],
+        gaps: prev.gaps,
+        edits: [...prev.edits, ...notes],
+      },
+      clarifications: answered.map((c) => ({ heading: headingOf(items, c.questionId), question: c.question, answer: c.answer! })),
+    });
+  } catch (err) {
+    console.error("[clarify] checklist failed:", err instanceof Error ? err.message : err);
+    draft.checklist = { ...prev, edits: [...prev.edits, ...notes], doubts: [...prev.doubts, ...unresolved] };
+  }
+  await sql`UPDATE interviews SET draft = ${sql.json(draft as never)}, updated_at = now() WHERE id = ${interviewId}`;
+  const fresh = await getInterviewById(interviewId);
+  if (fresh?.draft && ["in_review", "completed"].includes(fresh.status)) {
+    const reviewToken = randomToken(18);
+    await sql`UPDATE interviews SET review_token = ${reviewToken} WHERE id = ${interviewId}`;
+    await sendDraftForReview({ ...fresh, review_token: reviewToken, draft: fresh.draft }, {
+      lead: `${fresh.founder_name}${fresh.company ? ` (${fresh.company})` : ""} has answered the clarification questions. Below is the edition updated with the answers, followed by the editor's checklist; the questions and answers are in the panel.`,
+    });
+  }
+}
+
+function headingOf(items: DraftItem[], questionId: number) {
+  return items.find((it) => it.questionId === questionId)?.heading ?? `Question ${questionId}`;
+}
+
+function doubtLines(items: DraftItem[], doubts: Doubt[]) {
+  return doubts.map((d) => `${headingOf(items, d.id)}: ${d.quote ? `"${d.quote}"` : ""}${d.quote && d.issue ? ", " : ""}${d.issue}`);
 }
 
 export async function finishInterview(token: string): Promise<SubmitResult> {
@@ -293,7 +477,7 @@ export async function finishInterview(token: string): Promise<SubmitResult> {
     return { ok: false, error: "Please answer all the questions before finishing." };
   }
   const [row] = await sql`
-    UPDATE interviews SET status = 'completed', completed_at = now(), draft_status = 'generating', updated_at = now()
+    UPDATE interviews SET status = 'completed', completed_at = now(), draft_status = 'generating', clarify_mode = NULL, updated_at = now()
     WHERE id = ${i.id} AND status = 'in_progress' RETURNING *`;
   if (!row) return { ok: true };
   void generateDraft(i.id);
@@ -323,21 +507,18 @@ export async function generateDraft(interviewId: number) {
   const failures: string[] = [];
   let pending: string[] = [];
   let gaps: string[] = [];
+  const doubts: Doubt[] = [];
 
   // 1. One coherent English answer per question: replies to follow-ups merged in, remarks to the interviewer left out.
   try {
-    const msgs = await sql`SELECT question_id, role, kind, content FROM messages WHERE interview_id = ${interviewId} AND question_id IS NOT NULL ORDER BY id`;
-    const conv = new Map<number, { role: string; text: string }[]>();
-    for (const m of msgs) {
-      const role = m.role === "founder" ? "founder" : m.kind === "followup" ? "interviewer follow-up" : "interviewer question";
-      conv.set(m.question_id, [...(conv.get(m.question_id) ?? []), { role, text: m.content }]);
-    }
+    const conv = await conversations(interviewId);
     const ed = await editAnswers({
       interviewId,
       items: items.map((it) => ({ id: it.questionId, question: it.original, saved: it.answer, conversation: conv.get(it.questionId) ?? [] })),
     });
     pending = ed.pending;
     gaps = ed.gaps;
+    doubts.push(...ed.doubts);
     const kept: DraftItem[] = [];
     for (const it of items) {
       const e = ed.items.get(it.questionId);
@@ -396,6 +577,7 @@ export async function generateDraft(interviewId: number) {
       it.heading = r.heading;
     }
     polishNotes = p.notes;
+    doubts.push(...p.doubts);
   } catch (err) {
     console.error("[draft] final review failed:", err instanceof Error ? err.message : err);
     failures.push(`Final review: ${err instanceof Error ? err.message : String(err)}`);
@@ -442,7 +624,30 @@ export async function generateDraft(interviewId: number) {
     console.error("[draft] link check failed:", err instanceof Error ? err.message : err);
   }
 
-  const draft: Draft = { items, generatedAt: new Date().toISOString(), headingsRewritten: rewritten, intro, pending, gaps, dropped, polishNotes, links };
+  // 6. One checklist that is true for the final text: notes from every step reconciled, nothing contradicting anything else.
+  let checklist: Checklist | undefined;
+  try {
+    const clar = (i.clarifications ?? []).filter((c) => c.answer !== undefined);
+    checklist = await reconcileChecklist({
+      interviewId,
+      items: items.map((it) => ({ id: it.questionId, heading: it.heading, answer: it.answer, original: it.sourceAnswer ?? it.answer })),
+      candidates: {
+        pending,
+        doubts: [
+          ...doubtLines(items, doubts),
+          ...(i.clarifications ?? []).filter((c) => c.skipped).map((c) => `${headingOf(items, c.questionId)}: founder preferred not to clarify (${c.question})`),
+        ],
+        gaps,
+        edits: [...items.filter((it) => it.notes?.length).map((it) => `${it.heading}: ${it.notes!.join("; ")}`), ...polishNotes],
+      },
+      clarifications: clar.map((c) => ({ heading: headingOf(items, c.questionId), question: c.question, answer: c.answer! })),
+    });
+  } catch (err) {
+    console.error("[draft] checklist failed:", err instanceof Error ? err.message : err);
+    failures.push(`Checklist: ${err instanceof Error ? err.message : String(err)}`);
+  }
+
+  const draft: Draft = { items, generatedAt: new Date().toISOString(), headingsRewritten: rewritten, intro, pending, gaps, dropped, polishNotes, links, checklist };
   if (i.draft?.imagePlacement) draft.imagePlacement = i.draft.imagePlacement; // keep manual photo placement
   await sql`
     UPDATE interviews SET draft = ${sql.json(draft as never)}, draft_status = ${failures.length ? "failed" : "ready"},

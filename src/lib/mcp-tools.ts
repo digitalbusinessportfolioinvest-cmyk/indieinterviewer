@@ -6,9 +6,10 @@ import { STATUS_LABELS } from "./status";
 import { takeHomepageScreenshot } from "./screenshot";
 import { draftToMarkdown } from "@/components/ArticleView";
 import { buildEdition } from "./edition";
+import { checklistSections } from "./checklist";
 import {
   createInterviewOp, deleteInterviewOp, interviewLinks, regenerateDraftOp, resendInvitationOp,
-  saveReviewOp, savePhotoPlacementOp, saveIntroOp, sendReviewEmailOp, insertDraftItemOp, approveByEmailOp, sendForApprovalOp, setPublicationDateOp, setPublishedOp,
+  saveReviewOp, savePhotoPlacementOp, setClarificationsOp, previewClarificationsOp, sendClarificationsOp, saveIntroOp, sendReviewEmailOp, insertDraftItemOp, approveByEmailOp, sendForApprovalOp, setPublicationDateOp, setPublishedOp,
 } from "./admin-ops";
 
 type Args = Record<string, unknown>;
@@ -109,7 +110,9 @@ export const tools: Tool[] = [
         analysis: i.analysis,
         draft_markdown: i.draft ? draftToMarkdown(i.draft, i.analysis) : null,
         intro: i.draft?.intro ?? null,
-        checklist: i.draft ? { pending: i.draft.pending ?? [], gaps: i.draft.gaps ?? [], dropped: i.draft.dropped ?? [], broken_links: (i.draft.links ?? []).filter((l) => !l.ok), final_review: i.draft.polishNotes ?? [] } : null,
+        checklist: i.draft ? checklistSections(i.draft, { intro: false, edits: true }) : null,
+        clarifications: i.clarifications ?? [],
+        clarify_mode: i.clarify_mode,
         change_requests: await db()`SELECT id, heading, text, created_at, resolved_at FROM change_requests WHERE interview_id = ${i.id} ORDER BY id`,
         photos: i.draft ? (await buildEdition(i.id, i.draft, i.analysis)).photos.map((p) => ({ uploadId: p.id, filename: p.filename, after_questionId: p.after, automatic: p.auto, url: p.url })) : [],
         uploads: await Promise.all(uploads.map(async (u) => ({
@@ -210,6 +213,29 @@ export const tools: Tool[] = [
       required: ["id", "after_question_id", "heading", "answer"],
     },
     run: async (a) => insertDraftItemOp(num(a.id), num(a.after_question_id), { heading: String(a.heading ?? ""), answer: String(a.answer ?? "") }),
+  },
+  {
+    name: "set_clarifications",
+    description: "Prepare clarification questions for the founder about an interview already sent (unclear figures, dates, wording). Each question refers to a questionId of the draft. Nothing is sent; use preview_clarifications and send_clarifications.",
+    inputSchema: {
+      type: "object",
+      properties: { id, questions: { type: "array", items: { type: "object", properties: { questionId: { type: "integer" }, question: { type: "string" } }, required: ["questionId", "question"] } } },
+      required: ["id", "questions"],
+    },
+    run: async (a) => setClarificationsOp(num(a.id), (Array.isArray(a.questions) ? (a.questions as Args[]) : []).map((q) => ({ questionId: num(q.questionId), question: String(q.question ?? "") }))),
+  },
+  {
+    name: "preview_clarifications",
+    description: "Show the email the founder would receive with the prepared clarification questions. Sends nothing.",
+    inputSchema: { type: "object", properties: { id }, required: ["id"] },
+    annotations: { readOnlyHint: true },
+    run: async (a) => previewClarificationsOp(num(a.id)),
+  },
+  {
+    name: "send_clarifications",
+    description: "Email the prepared clarification questions to the founder and open them on their interview page. When they finish, their answers are merged into the draft and the admins get the review email again.",
+    inputSchema: { type: "object", properties: { id }, required: ["id"] },
+    run: async (a) => sendClarificationsOp(num(a.id)),
   },
   {
     name: "approve_by_email",

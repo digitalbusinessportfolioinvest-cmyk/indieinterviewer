@@ -9,7 +9,9 @@ type State = {
   status: string;
   messages: { id: number; role: string; kind: string; content: string }[];
   atClosing: boolean;
-  closingStep: "photo" | "review_ask" | "review";
+  closingStep: "photo" | "clarify" | "review_ask" | "review";
+  clarifying: boolean;
+  clarifiedAfterSending: boolean;
   deepSkipped: number;
   openQuestion: { id: number; layer: string } | null;
   progress: {
@@ -89,15 +91,16 @@ export default function Interview({ token }: { token: string }) {
   }
 
   const finished = !["invited", "in_progress"].includes(state.status);
+  const clarifying = state.clarifying;
 
-  const composerOpen = !finished && !state.atClosing && Boolean(state.openQuestion);
+  const composerOpen = clarifying || (!finished && !state.atClosing && Boolean(state.openQuestion));
   return (
     <main className={composerOpen ? "wrap has-composer" : "wrap"}>
       <div className="brand">
         <Logo src={state.newsletter.logo} alt={state.newsletter.name} />
         <span>{state.newsletter.name} · Interview with {state.founderName}</span>
       </div>
-      {!finished && <Progress p={state.progress} atClosing={state.atClosing} />}
+      {!finished && !clarifying && <Progress p={state.progress} atClosing={state.atClosing} />}
 
       <div className="chat">
         {state.messages.map((m) =>
@@ -111,7 +114,7 @@ export default function Interview({ token }: { token: string }) {
             <div key={m.id} className={`bubble ${m.role}`}>{m.content}</div>
           ),
         )}
-        {busy && !state.atClosing && <div className="typing">…</div>}
+        {busy && (!state.atClosing || clarifying || state.closingStep === "photo") && <div className="typing">…</div>}
         {!finished && state.atClosing && state.closingStep === "photo" && (
           <ChatUpload token={token} state={state} setState={setState} onNext={(skip) => post("step", { action: skip ? "photo_skip" : "photo_done" })} busy={busy} />
         )}
@@ -123,7 +126,14 @@ export default function Interview({ token }: { token: string }) {
         )}
       </div>
 
-      {finished && (
+      {finished && !clarifying && state.clarifiedAfterSending && (
+        <div className="card" style={{ marginTop: 24 }}>
+          <h2>Thank you</h2>
+          <p>That&apos;s everything we needed. We&apos;ll update the edition with your answers and send it to you for approval.</p>
+        </div>
+      )}
+
+      {finished && !clarifying && !state.clarifiedAfterSending && (
         <div className="card" style={{ marginTop: 24 }}>
           <h2>Thank you</h2>
           <p>Your interview has been submitted.</p>
@@ -137,7 +147,7 @@ export default function Interview({ token }: { token: string }) {
 
       <div ref={bottom} />
 
-      {!finished && !state.atClosing && state.openQuestion && (
+      {composerOpen && (
         <div className="composer">
           <div className="inner">
             <textarea
@@ -149,7 +159,7 @@ export default function Interview({ token }: { token: string }) {
             />
             <div className="row" style={{ marginTop: 8 }}>
               <span className="muted small">
-                {state.openQuestion.layer === "deep" ? 'Optional: reply "skip" to skip this question. ' : ""}
+                {clarifying ? 'Reply "skip" if you\'d rather leave it as it is. ' : state.openQuestion?.layer === "deep" ? 'Optional: reply "skip" to skip this question. ' : ""}
                 Saved as you go. You can close this page and come back with the same link.
               </span>
               <span className="spacer" />
@@ -159,7 +169,7 @@ export default function Interview({ token }: { token: string }) {
           </div>
         </div>
       )}
-      {error && (finished || state.atClosing) && <p className="error">{error}</p>}
+      {error && !composerOpen && (finished || state.atClosing) && <p className="error">{error}</p>}
     </main>
   );
 }

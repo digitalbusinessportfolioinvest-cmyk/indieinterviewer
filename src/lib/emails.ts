@@ -2,6 +2,7 @@ import { escapeHtml, layout, sendEmail, textWithLink } from "./email";
 import type { Draft } from "./interview";
 import { introLines, buildEdition, type Edition } from "./edition";
 import { linkParts } from "./links";
+import { checklistSections } from "./checklist";
 import { db } from "./db";
 import { estimatePublication, formatDay } from "./schedule";
 import { config } from "./config";
@@ -49,6 +50,27 @@ export async function sendReminder(i: WithQn & { founder_name: string; founder_e
     `Just a friendly reminder: your ${b.name} interview is waiting where you left it. You've answered ${answered} of ${total} questions, and everything you wrote is saved.`,
     "Whenever you have a moment, you can pick it up with the same link.",
   ], { label: "Continue the interview", url }, i.id, `reminder-${i.id}`, b);
+}
+
+/** The founder is asked to clarify a few points of an interview already sent; they answer on their interview page. */
+export function clarificationEmailContent(b: Brand, i: { founder_name: string; token: string }, questions: string[]) {
+  const url = `${config.appUrl()}/i/${i.token}`;
+  return {
+    subject: `A few quick questions about your ${b.name} interview`,
+    paragraphs: [
+      `Hi ${i.founder_name},`,
+      `Thanks again for your interview. While preparing it for publication we found ${questions.length === 1 ? "one point" : `${questions.length} points`} we'd rather confirm with you than guess, so the edition says exactly what you mean:`,
+      questions.map((q, k) => `${k + 1}. ${q}`).join("\n"),
+      "You can answer them on your interview page, one at a time; it only takes a few minutes. If you'd rather leave something as it is, just reply \"skip\" to that question.",
+    ],
+    button: { label: "Answer the questions", url },
+  };
+}
+
+export async function sendClarificationRequest(i: WithQn & { founder_name: string; founder_email: string; token: string }, questions: string[]) {
+  const b = await brandForQuestionnaire(i.questionnaire_id);
+  const c = clarificationEmailContent(b, i, questions);
+  return send("clarification", i.founder_email, c.subject, c.paragraphs, c.button, i.id, `clarify-${i.id}-${questions.length}-${Date.now().toString(36).slice(0, 6)}`, b);
 }
 
 export async function sendCompletedToAdmins(i: WithQn & { founder_name: string; company: string | null; deep_skipped_count: number }) {
@@ -175,20 +197,9 @@ function editionText(e: Edition, forAdmin = true) {
   return parts.filter(Boolean).join("\n\n");
 }
 
-/** Editor's checklist for the review email: title options, pull quote, what was edited, pending items, gaps, links. */
-function reviewNotes(d: Draft): { title: string; lines: string[] }[] {
-  const out: { title: string; lines: string[] }[] = [];
-  if (d.intro?.titles?.length) out.push({ title: "Title options (the first one is used)", lines: d.intro.titles.map((t) => `${t.title} | ${t.subtitle}`) });
-  if (d.intro?.pullQuote) out.push({ title: "Suggested pull quote", lines: [d.intro.pullQuote] });
-  if (d.pending?.length) out.push({ title: "Pending from the founder", lines: d.pending });
-  if (d.gaps?.length) out.push({ title: "Gaps to fill or check", lines: d.gaps });
-  const broken = (d.links ?? []).filter((l) => !l.ok);
-  if (broken.length) out.push({ title: "Links that didn't load", lines: broken.map((l) => `${l.url} (${l.status})`) });
-  if (d.dropped?.length) out.push({ title: "Answers left out", lines: d.dropped.map((x) => `${x.heading}: ${x.reason}`) });
-  const edits = d.items.filter((it) => it.notes?.length).map((it) => `${it.heading}: ${it.notes!.join("; ")}`);
-  if (edits.length) out.push({ title: "Edits to the answers", lines: edits });
-  if (d.polishNotes?.length) out.push({ title: "Final review pass", lines: d.polishNotes });
-  return out;
+/** Editor's checklist for the review email: title options, pull quote, pending items, doubts, gaps, links, edits. */
+function reviewNotes(d: Draft) {
+  return checklistSections(d, { intro: true, edits: true });
 }
 
 function reviewNotesHtml(d: Draft) {
@@ -203,12 +214,12 @@ function reviewNotesText(d: Draft) {
 export async function sendDraftForReview(i: WithQn & {
   founder_name: string; company: string | null; deep_skipped_count: number;
   draft: Draft; analysis: string | null; review_token: string; homepage_url: string | null;
-}) {
+}, opts: { lead?: string } = {}) {
   const b = await brandForQuestionnaire(i.questionnaire_id);
   const panel = `${config.appUrl()}/admin/interviews/${i.id}`;
   const needsAnalysis = i.deep_skipped_count > 0 && !i.analysis?.trim();
   const paragraphs = [
-    `${i.founder_name}${i.company ? ` (${i.company})` : ""} has finished the ${b.name} interview. Below is the edition as subscribers will read it, followed by the editor's checklist. The founder's original answers are in the panel.`,
+    opts.lead ?? `${i.founder_name}${i.company ? ` (${i.company})` : ""} has finished the ${b.name} interview. Below is the edition as subscribers will read it, followed by the editor's checklist. The founder's original answers are in the panel.`,
     needsAnalysis
       ? `The founder skipped ${i.deep_skipped_count} Deep Dive question(s), so it needs your analysis before it can go to the founder. Write it in the panel and send it from there.`
       : "If it's good to go, approve it with the button and it will be sent to the founder for their approval. To change anything first, edit it in the panel.",

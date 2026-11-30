@@ -1,3 +1,4 @@
+import { checklistSections } from "@/lib/checklist";
 import { notFound } from "next/navigation";
 import { requireAdmin } from "@/lib/auth";
 import { db } from "@/lib/db";
@@ -40,16 +41,7 @@ export default async function InterviewDetail({ params, searchParams }: { params
 
   const edition = i.draft ? await buildEdition(i.id, i.draft, i.analysis) : null;
   const changeRequests = await db()`SELECT id, heading, text, created_at, resolved_at FROM change_requests WHERE interview_id = ${i.id} ORDER BY id`;
-  const checklist: { title: string; lines: string[] }[] = [];
-  if (i.draft) {
-    const d = i.draft;
-    if (d.pending?.length) checklist.push({ title: "Pending from the founder", lines: d.pending });
-    if (d.gaps?.length) checklist.push({ title: "Gaps to fill or check", lines: d.gaps });
-    const broken = (d.links ?? []).filter((l) => !l.ok);
-    if (broken.length) checklist.push({ title: "Links that didn't load", lines: broken.map((l) => `${l.url} (${l.status})`) });
-    if (d.dropped?.length) checklist.push({ title: "Answers left out", lines: d.dropped.map((x) => `${x.heading}: ${x.reason}`) });
-    if (d.polishNotes?.length) checklist.push({ title: "Final review pass", lines: d.polishNotes });
-  }
+  const checklist = i.draft ? checklistSections(i.draft, { intro: false, edits: false }) : [];
 
   const interviewUrl = `${config.appUrl()}/i/${i.token}`;
   const approvalUrl = `${config.appUrl()}/approve/${i.approval_token}`;
@@ -158,6 +150,23 @@ export default async function InterviewDetail({ params, searchParams }: { params
               <ul style={{ margin: 0, paddingLeft: 18 }}>{c.lines.map((l, k) => <li key={k} className="small">{l}</li>)}</ul>
             </div>
           ))}
+        </div>
+      )}
+
+      {(i.clarifications?.length ?? 0) > 0 && (
+        <div className="card">
+          <h2>Clarifications</h2>
+          <p className="small muted">
+            {i.clarify_mode === "email" ? "Open: the founder is answering them on the interview page." : i.clarify_mode === "live" ? "Being asked in the interview." : (i.clarifications ?? []).some((c) => c.answer === undefined && !c.skipped) ? "Prepared, not sent to the founder yet." : "Closed."}
+          </p>
+          <ul style={{ margin: 0, paddingLeft: 18 }}>
+            {(i.clarifications ?? []).map((c, k) => (
+              <li key={k} className="small" style={{ marginBottom: 6 }}>
+                {c.question}
+                <br /><span className="muted">{c.skipped ? "Skipped by the founder" : c.answer !== undefined ? `Answer: ${c.answer}` : "No answer yet"}</span>
+              </li>
+            ))}
+          </ul>
         </div>
       )}
 

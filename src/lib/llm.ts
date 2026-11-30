@@ -145,25 +145,79 @@ export async function rewriteHeadings(input: {
   return map;
 }
 
-const editSystem = `You prepare founder interview answers for publication in English. You receive, for each question, the founder's saved answer and the conversation behind it (the interviewer's question, any follow-up questions and every reply the founder gave). The saved answer is the founder's replies joined together.
+const clarifySystem = (name: string, about: string) => `You are the interviewer for ${name}, ${about}. The founder has answered every question of a written interview and is about to send it. Before they do, read ALL their answers (with any follow-up questions and replies) and find what an editor could not publish without asking them, so the editor never has to guess.
 
-For each item, return ONE answer that reads as a single coherent text a reader can follow:
-- Merge the original reply and the replies to follow-ups into one text. Remove repetitions (when a follow-up reply restates something, say it once), but never lose a fact, figure, example, opinion or nuance the founder gave.
-- Leave out anything addressed to the interviewer rather than the reader: remarks such as "it's not important", "it's ok", "I'll send them to you later by email", "this is too soon as I'm the first user", complaints about the question, or meta comments about the interview itself. Also leave out a reply that answers something other than the question.
-- If, after that, nothing that answers the question is left, set "drop": true.
-- Translate anything not in English into natural English, and fix typos, spelling and punctuation slips.
-- Keep the founder's voice: first person, their tone, their wording where it is already clear English. Do not add anything they did not say, do not summarise, do not soften or embellish, do not explain.
+Ask about, and only about:
+- Ambiguous figures: revenue versus MRR, monthly versus yearly or one-off, gross versus net, a projection versus an actual figure, a number with no date of reference.
+- Dates or timelines that don't add up (for example "month 8" when they launched seven months ago), or that contradict another answer.
+- Sentences that seem to say the opposite of what the founder probably means, or that a typo could have turned into something else (for example "always" where "also" may have been meant), and sentences whose meaning is unclear.
+- Terms that don't match the standard name of a method, framework or tool (for example a step of a known framework called by a different name).
+- Follow-up questions that were left unanswered, when the answer is needed for the reader to follow.
+
+Do NOT ask about anything optional the founder chose not to share (numbers in particular), about Deep Dive questions they skipped, about style, or about things that are clear enough. If nothing needs clarifying, return an empty list. At most 8 questions, the most important first.
+
+Each question: in English, addressed to the founder, one or two short sentences, courteous and warm, quoting the few words it is about so they know exactly which part you mean. Never more than one point per question.
+
+Reply with JSON only: {"questions": [{"id": <id of the item it refers to>, "question": "..."}]}`;
+
+/** Questions about unclear points in the finished answers, asked to the founder before they send the interview. */
+export async function findClarifications(input: {
+  interviewId: number;
+  newsletter: { name: string; about: string };
+  founder: string;
+  company: string | null;
+  today: string;
+  items: { id: number; layer: string; question: string; answer: string; conversation: { role: string; text: string }[] }[];
+}): Promise<{ questionId: number; question: string }[]> {
+  const user = [
+    `Founder: ${input.founder}${input.company ? `, ${input.company}` : ""}`,
+    `Today's date: ${input.today}`,
+    `Items:\n${JSON.stringify(input.items, null, 1)}`,
+  ].join("\n\n");
+  const raw = await chat(
+    [{ role: "system", content: clarifySystem(input.newsletter.name, input.newsletter.about) }, { role: "user", content: user }],
+    { effort: "medium", maxTokens: 6000, timeoutMs: 120_000, interviewId: input.interviewId, kind: "clarify" },
+  );
+  const out = parseJson<{ questions?: { id?: number; question?: string }[] }>(raw);
+  const ids = new Set(input.items.map((i) => i.id));
+  return (out.questions ?? [])
+    .filter((q) => typeof q.id === "number" && ids.has(q.id) && String(q.question ?? "").trim())
+    .slice(0, 8)
+    .map((q) => ({ questionId: q.id as number, question: String(q.question).trim() }));
+}
+
+const editSystem = `You prepare founder interview answers for publication in English. You receive, for each question, the founder's saved answer and the conversation behind it (the interviewer's question, any follow-up questions, any clarification questions, and every reply the founder gave). The saved answer is the founder's replies joined together.
+
+The founder's meaning is untouchable. You only do these things:
+- Merge the original reply and the replies to follow-up and clarification questions into one text a reader can follow. A clarification reply replaces or completes the part of the answer it clarifies (for example, "it's MRR" turns "$10,000" into "$10,000 MRR"). Remove repetitions (when a reply restates something, say it once), but never lose a fact, figure, example, opinion or nuance.
+- Leave out anything addressed to the interviewer rather than the reader: remarks such as "it's not important", "it's ok", "I'll send them to you later by email", complaints about the question, or meta comments about the interview itself. Also leave out a reply that answers something other than the question.
+- Translate anything not in English into natural English, faithfully.
+- Fix obvious typos, grammar and punctuation.
+- Keep the founder's voice: first person, their tone, their wording where it is already clear English. Do not add anything they did not say, do not summarise, do not soften or embellish, do not explain, do not restructure.
 - Keep names, product names, URLs, handles, numbers and currencies exactly as given.
 
-For each item also return "notes": a short list of what you did that an editor should check, each a few words, e.g. "Merged follow-up reply about weekly hours", "Removed remark to interviewer: 'it's not important'", "Translated from Spanish", "Typos corrected". Empty list if the answer only had nothing to fix.
+Any change that could alter what the founder means is NOT made, even if you think it is what they meant: for example a word that could be a typo for another word with a different meaning ("always"/"also"), a figure whose unit or period is unclear, a sentence that seems to say the opposite of what they intend, a non-standard term. Leave the text exactly as written and report it in "doubts", quoting the original words. Never resolve a doubt by guessing.
+
+If, after leaving out remarks to the interviewer, nothing that answers the question is left, set "drop": true.
+
+For each item also return "notes": a short list of what you actually did that an editor should check, each a few words, e.g. "Merged follow-up reply about weekly hours", "Merged clarification: figures are MRR", "Removed remark to interviewer: 'it's not important'", "Translated from Spanish", "Typos corrected". Only things you did. Empty list if nothing.
 
 Also return, for the whole interview:
 - "pending": things the founder said they would send or share later (e.g. "Substack and X handles and website link, promised by email").
-- "gaps": places where the published text would be incomplete and an editor should fill in or check, e.g. "Connection: mentions Substack and X but gives no handles or links".
+- "gaps": places where the published text would be incomplete and an editor should fill in, e.g. "Connection: mentions Substack and X but gives no handles or links".
+- "doubts": [{"id": <item id>, "quote": "the founder's exact words", "issue": "what is unclear, in a few words"}], for everything left as written because changing it could alter the meaning.
 
-Reply with JSON only: {"items": [{"id": <item id>, "english": "...", "drop": false, "language": "<main source language, in English>", "notes": ["..."]}], "pending": ["..."], "gaps": ["..."]}`;
+Reply with JSON only: {"items": [{"id": <item id>, "english": "...", "drop": false, "language": "<main source language, in English>", "notes": ["..."]}], "pending": ["..."], "gaps": ["..."], "doubts": [{"id": 0, "quote": "...", "issue": "..."}]}`;
 
 export type EditedAnswer = { english: string; drop: boolean; language: string; notes: string[] };
+export type Doubt = { id: number; quote: string; issue: string };
+
+function parseDoubts(v: unknown): Doubt[] {
+  if (!Array.isArray(v)) return [];
+  return v
+    .map((d) => ({ id: Number((d as Doubt)?.id), quote: String((d as Doubt)?.quote ?? "").trim(), issue: String((d as Doubt)?.issue ?? "").trim() }))
+    .filter((d) => Number.isFinite(d.id) && (d.quote || d.issue));
+}
 
 /** Merges each answer with its follow-ups, removes remarks to the interviewer, translates and fixes typos. */
 export async function editAnswers(input: {
@@ -174,7 +228,7 @@ export async function editAnswers(input: {
     [{ role: "system", content: editSystem }, { role: "user", content: JSON.stringify(input.items, null, 1) }],
     { effort: "medium", maxTokens: 24000, timeoutMs: 300_000, interviewId: null, kind: "edit" },
   );
-  const out = parseJson<{ items?: { id: number; english?: string; drop?: boolean; language?: string; notes?: string[] }[]; pending?: string[]; gaps?: string[] }>(raw);
+  const out = parseJson<{ items?: { id: number; english?: string; drop?: boolean; language?: string; notes?: string[] }[]; pending?: string[]; gaps?: string[]; doubts?: unknown }>(raw);
   const map = new Map<number, EditedAnswer>();
   for (const t of out.items ?? []) {
     if (typeof t.id !== "number") continue;
@@ -183,20 +237,20 @@ export async function editAnswers(input: {
     map.set(t.id, { english, drop: Boolean(t.drop) || !english, language: String(t.language ?? "").trim() || "English", notes: (t.notes ?? []).map(String).filter(Boolean) });
   }
   const strs = (v: unknown) => (Array.isArray(v) ? v.map(String).map((x) => x.trim()).filter(Boolean) : []);
-  return { items: map, pending: strs(out.pending), gaps: strs(out.gaps) };
+  return { items: map, pending: strs(out.pending), gaps: strs(out.gaps), doubts: parseDoubts(out.doubts) };
 }
 
-const polishSystem = (name: string, about: string) => `You are the final editor of a written founder interview for ${name}, ${about}. You receive the whole edition: each item has a heading (the question as it will be published) and the founder's answer, already in English.
+const polishSystem = (name: string, about: string) => `You are the final editor of a written founder interview for ${name}, ${about}. You receive the whole edition: each item has a heading (the question as it will be published) and the founder's answer, already edited in English.
 
-Do one full review pass so the edition reads polished:
-- Each answer must respond to its heading. Headings are written by the editor, so when they don't fit, fix the HEADING, never the answer's content. Headings stay short (ideally under 15 words), conversational, no quotation marks, and must not repeat each other's wording.
-- Answers: improve flow and coherence only where needed (clumsy joins between merged replies, repeated phrases, a sentence that is hard to follow). Remove any leftover of the conversation with the interviewer.
-- You must NOT change what the founder says: no new facts, no removed facts, no changed opinions or tone, no softening, no embellishing, no summarising. Keep first person, names, URLs, numbers and currencies exactly.
+Do one full review pass:
+- Each answer must respond to its heading. Headings are written by the editor, so when they don't fit, fix the HEADING. Headings stay short (ideally under 15 words), conversational, no quotation marks, and must not repeat each other's wording.
+- Answers are the founder's words and their meaning is untouchable. In an answer you may only: fix an obvious typo, grammar or punctuation slip that was missed; remove a leftover remark addressed to the interviewer; remove a phrase repeated word for word. Do not reword, do not improve flow, do not reorder, do not replace any word with another of different meaning.
+- If something in an answer looks wrong or unclear (a word that may be a typo for another with a different meaning, a figure without unit or period, a sentence that seems to say the opposite of what is meant), leave it exactly as it is and report it in "doubts" with the founder's exact words.
 - If an item is already fine, return it unchanged.
 
-Return every item, plus "notes": a short list of what you changed, each a few words with the item it refers to (e.g. "Heading of the weekly hours question adjusted to fit the answer"). Empty list if nothing changed.
+Return every item, plus "notes": a short list of what you actually changed, each a few words with the item it refers to (e.g. "Heading of the weekly hours question adjusted to fit the answer"). Only changes present in the items you return. Empty list if nothing changed.
 
-Reply with JSON only: {"items": [{"id": <item id>, "heading": "...", "answer": "..."}], "notes": ["..."]}`;
+Reply with JSON only: {"items": [{"id": <item id>, "heading": "...", "answer": "..."}], "notes": ["..."], "doubts": [{"id": <item id>, "quote": "...", "issue": "..."}]}`;
 
 /** Final pass over the assembled edition: headings that fit, smooth answers, no leftover conversation. */
 export async function polishEdition(input: {
@@ -208,14 +262,72 @@ export async function polishEdition(input: {
     [{ role: "system", content: polishSystem(input.newsletter.name, input.newsletter.about) }, { role: "user", content: JSON.stringify(input.items, null, 1) }],
     { effort: "medium", maxTokens: 24000, timeoutMs: 300_000, interviewId: null, kind: "polish" },
   );
-  const out = parseJson<{ items?: { id: number; heading?: string; answer?: string }[]; notes?: string[] }>(raw);
+  const out = parseJson<{ items?: { id: number; heading?: string; answer?: string }[]; notes?: string[]; doubts?: unknown }>(raw);
   const map = new Map<number, { heading: string; answer: string }>();
   for (const t of out.items ?? []) {
     const heading = String(t.heading ?? "").trim();
     const answer = String(t.answer ?? "").trim();
     if (typeof t.id === "number" && heading && answer) map.set(t.id, { heading, answer });
   }
-  return { items: map, notes: Array.isArray(out.notes) ? out.notes.map(String).filter(Boolean) : [] };
+  return { items: map, notes: Array.isArray(out.notes) ? out.notes.map(String).filter(Boolean) : [], doubts: parseDoubts(out.doubts) };
+}
+
+export type Checklist = { pending: string[]; doubts: string[]; gaps: string[]; edits: string[] };
+
+const checklistSystem = `You write the editor's checklist for a founder interview that is ready for review. You receive the FINAL edition (each item: heading, published answer, and the founder's original words) and candidate notes collected by earlier editing steps. Some candidate notes may be out of date: a later step may have changed or undone what they describe, or a clarification from the founder may have resolved them.
+
+Return a checklist that is true for the FINAL edition and never contradicts itself:
+- "pending": things the founder still has to send.
+- "doubts": points where the founder's words were left as written because changing them could alter the meaning, and which the founder has not clarified. Each line names the item and quotes the founder's exact words, then says what is unclear.
+- "gaps": places where the final text is incomplete.
+- "edits": changes actually present in the final text compared with the founder's original words, each naming the item, in a few words.
+Rules: check every candidate against the final text; drop it if it is resolved, already done differently, or no longer true; never list the same point twice or in two sections; never say something was changed if the final text still has the original words, and never list as a doubt something the final text has already changed. Keep each line short and specific.
+
+Reply with JSON only: {"pending": ["..."], "doubts": ["..."], "gaps": ["..."], "edits": ["..."]}`;
+
+/** One coherent checklist for the final edition, reconciling the notes of every editing step. */
+export async function reconcileChecklist(input: {
+  interviewId: number;
+  items: { id: number; heading: string; answer: string; original: string }[];
+  candidates: { pending: string[]; doubts: string[]; gaps: string[]; edits: string[] };
+  clarifications?: { heading: string; question: string; answer: string }[];
+}): Promise<Checklist> {
+  const user = [
+    `Final edition:\n${JSON.stringify(input.items, null, 1)}`,
+    `Candidate notes:\n${JSON.stringify(input.candidates, null, 1)}`,
+    input.clarifications?.length ? `Clarifications the founder gave:\n${JSON.stringify(input.clarifications, null, 1)}` : null,
+  ].filter(Boolean).join("\n\n");
+  const raw = await chat(
+    [{ role: "system", content: checklistSystem }, { role: "user", content: user }],
+    { effort: "medium", maxTokens: 8000, timeoutMs: 180_000, interviewId: null, kind: "checklist" },
+  );
+  const out = parseJson<Partial<Record<keyof Checklist, unknown>>>(raw);
+  const strs = (v: unknown) => (Array.isArray(v) ? v.map(String).map((x) => x.trim()).filter(Boolean) : []);
+  return { pending: strs(out.pending), doubts: strs(out.doubts), gaps: strs(out.gaps), edits: strs(out.edits) };
+}
+
+const applyClarifySystem = `You update published answers of a founder interview with clarifications the founder has just given. For each item you receive the current answer, the founder's original words, and the clarification questions with the founder's replies.
+
+Change only what each reply clarifies, with the smallest edit that makes the answer say what the founder confirmed (for example add "MRR" after a figure, restore "always" if they confirm they meant it, or replace an unclear sentence with what they say they meant, in their words). Keep everything else exactly as it is. If a reply leaves the point unclear, or the founder skipped it, change nothing and report it in "unresolved". Do not add anything the founder did not say.
+
+Reply with JSON only: {"items": [{"id": <item id>, "answer": "...", "note": "what changed, a few words"}], "unresolved": ["<item heading>: what is still unclear"]}`;
+
+/** Merges clarifications given after the interview was sent into the draft answers they refer to. */
+export async function applyClarifications(input: {
+  interviewId: number;
+  items: { id: number; heading: string; answer: string; original: string; clarifications: { question: string; answer: string }[] }[];
+}) {
+  const raw = await chat(
+    [{ role: "system", content: applyClarifySystem }, { role: "user", content: JSON.stringify(input.items, null, 1) }],
+    { effort: "medium", maxTokens: 12000, timeoutMs: 180_000, interviewId: null, kind: "apply_clarify" },
+  );
+  const out = parseJson<{ items?: { id?: number; answer?: string; note?: string }[]; unresolved?: unknown }>(raw);
+  const map = new Map<number, { answer: string; note: string }>();
+  for (const t of out.items ?? []) {
+    const answer = String(t.answer ?? "").trim();
+    if (typeof t.id === "number" && answer) map.set(t.id, { answer, note: String(t.note ?? "").trim() });
+  }
+  return { items: map, unresolved: Array.isArray(out.unresolved) ? out.unresolved.map(String).filter(Boolean) : [] };
 }
 
 export type Intro = {

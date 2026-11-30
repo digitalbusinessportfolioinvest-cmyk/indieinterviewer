@@ -3,10 +3,11 @@
 import { db } from "./db";
 import { config } from "./config";
 import { randomToken } from "./tokens";
-import { generateDraft, getInterviewById, type Draft } from "./interview";
+import { generateDraft, getInterviewById, openEmailClarifications, type Clarification, type Draft } from "./interview";
 import { deleteObjects, MAX_UPLOAD_BYTES, putObject, sniffImage } from "./storage";
 import type { Intro } from "./llm";
-import { sendApprovalRequest, sendDraftForReview, sendInvitation, sendPublicationDate } from "./emails";
+import { clarificationEmailContent, sendApprovalRequest, sendClarificationRequest, sendDraftForReview, sendInvitation, sendPublicationDate } from "./emails";
+import { brandForQuestionnaire } from "./brand";
 
 export type OpResult = { ok: boolean; message: string; id?: number };
 
@@ -243,4 +244,46 @@ export async function approveByEmailOp(id: number): Promise<OpResult> {
       approval_email = ${`${i.founder_email} (replied OK by email)`}, updated_at = now()
     WHERE id = ${id} AND status = 'awaiting_approval'`;
   return { ok: true, message: "Marked as approved (the founder replied OK by email)." };
+}
+
+/** Prepares clarification questions for an interview already sent (nothing goes to the founder yet). */
+export async function setClarificationsOp(id: number, questions: { questionId: number; question: string }[]): Promise<OpResult> {
+  const i = await getInterviewById(id);
+  if (!i) return { ok: false, message: "Not found." };
+  if (["approved", "scheduled", "published"].includes(i.status)) return { ok: false, message: "This interview is already approved." };
+  if (i.clarify_mode) return { ok: false, message: "A clarification round is already open with the founder." };
+  const known = new Set((i.draft?.items ?? []).map((it) => it.questionId));
+  const list: Clarification[] = [];
+  for (const q of questions) {
+    if (!q.question.trim()) continue;
+    if (known.size && !known.has(q.questionId)) return { ok: false, message: `Unknown questionId ${q.questionId}.` };
+    list.push({ questionId: q.questionId, question: q.question.trim() });
+  }
+  if (!list.length) return { ok: false, message: "No questions." };
+  const sql = db();
+  await sql`UPDATE interviews SET clarifications = ${sql.json(list as never)}, updated_at = now() WHERE id = ${id}`;
+  return { ok: true, message: `${list.length} question(s) prepared. Nothing has been sent.` };
+}
+
+/** The email the founder would receive for the prepared questions, to check before sending. */
+export async function previewClarificationsOp(id: number): Promise<OpResult & { email?: { to: string; subject: string; text: string } }> {
+  const i = await getInterviewById(id);
+  if (!i) return { ok: false, message: "Not found." };
+  const open = (i.clarifications ?? []).filter((c) => c.answer === undefined && !c.skipped);
+  if (!open.length) return { ok: false, message: "No prepared questions." };
+  const b = await brandForQuestionnaire(i.questionnaire_id);
+  const c = clarificationEmailContent(b, i, open.map((q) => q.question));
+  return { ok: true, message: "Preview only, nothing sent.", email: { to: i.founder_email, subject: c.subject, text: [...c.paragraphs, `${c.button.label}: ${c.button.url}`].join("\n\n") } };
+}
+
+/** Opens the prepared questions on the founder's interview page and emails them. */
+export async function sendClarificationsOp(id: number): Promise<OpResult> {
+  const i = await getInterviewById(id);
+  if (!i) return { ok: false, message: "Not found." };
+  const open = (i.clarifications ?? []).filter((c) => c.answer === undefined && !c.skipped);
+  if (!open.length) return { ok: false, message: "No prepared questions." };
+  const r = await openEmailClarifications(id);
+  if (!r.ok) return { ok: false, message: r.error };
+  const sent = await sendClarificationRequest(i, open.map((q) => q.question));
+  return sent.ok ? { ok: true, message: "Questions emailed to the founder; they answer them on their interview page." } : { ok: false, message: `Opened on the page, but the email failed: ${sent.error}` };
 }
