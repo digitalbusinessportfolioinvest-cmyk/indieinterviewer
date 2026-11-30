@@ -388,7 +388,7 @@ export async function openEmailClarifications(interviewId: number): Promise<Subm
   const n = (i.clarifications ?? []).filter((c) => c.answer === undefined && !c.skipped).length;
   await sql`UPDATE interviews SET clarify_mode = 'email', updated_at = now() WHERE id = ${i.id}`;
   await addMessage(i.id, "interviewer", "note",
-    `Thanks again for your interview. While preparing it for publication we found ${n === 1 ? "one point" : `${n} points`} we'd rather confirm with you than guess. Reply "skip" to any you'd rather leave as it is.`);
+    `Thanks again for your interview. We have ${n === 1 ? "one question" : `${n} questions`} about it, one at a time. Reply "skip" to any you'd rather leave as it is.`);
   await addMessage(i.id, "interviewer", "clarify", first.question, first.questionId);
   return { ok: true };
 }

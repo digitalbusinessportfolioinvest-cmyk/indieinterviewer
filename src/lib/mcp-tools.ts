@@ -233,9 +233,9 @@ export const tools: Tool[] = [
   },
   {
     name: "send_clarifications",
-    description: "Email the prepared clarification questions to the founder and open them on their interview page. When they finish, their answers are merged into the draft and the admins get the review email again.",
-    inputSchema: { type: "object", properties: { id }, required: ["id"] },
-    run: async (a) => sendClarificationsOp(num(a.id)),
+    description: "Open the prepared clarification questions on the founder's interview page and, unless send_email is false, email them. When they finish, their answers are merged into the draft and the admins get the review email again.",
+    inputSchema: { type: "object", properties: { id, send_email: { type: "boolean", description: "Default true. False when the founder is written to separately." } }, required: ["id"] },
+    run: async (a) => sendClarificationsOp(num(a.id), a.send_email !== false),
   },
   {
     name: "approve_by_email",

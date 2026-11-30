@@ -277,13 +277,14 @@ export async function previewClarificationsOp(id: number): Promise<OpResult & { 
 }
 
 /** Opens the prepared questions on the founder's interview page and emails them. */
-export async function sendClarificationsOp(id: number): Promise<OpResult> {
+export async function sendClarificationsOp(id: number, sendEmail = true): Promise<OpResult> {
   const i = await getInterviewById(id);
   if (!i) return { ok: false, message: "Not found." };
   const open = (i.clarifications ?? []).filter((c) => c.answer === undefined && !c.skipped);
   if (!open.length) return { ok: false, message: "No prepared questions." };
   const r = await openEmailClarifications(id);
   if (!r.ok) return { ok: false, message: r.error };
+  if (!sendEmail) return { ok: true, message: "Questions opened on the founder's interview page. No email sent." };
   const sent = await sendClarificationRequest(i, open.map((q) => q.question));
   return sent.ok ? { ok: true, message: "Questions emailed to the founder; they answer them on their interview page." } : { ok: false, message: `Opened on the page, but the email failed: ${sent.error}` };
 }

@@ -308,7 +308,10 @@ export async function reconcileChecklist(input: {
 
 const applyClarifySystem = `You update published answers of a founder interview with clarifications the founder has just given. For each item you receive the current answer, the founder's original words, and the clarification questions with the founder's replies.
 
-Change only what each reply clarifies, with the smallest edit that makes the answer say what the founder confirmed (for example add "MRR" after a figure, restore "always" if they confirm they meant it, or replace an unclear sentence with what they say they meant, in their words). Keep everything else exactly as it is. If a reply leaves the point unclear, or the founder skipped it, change nothing and report it in "unresolved". Do not add anything the founder did not say.
+Two kinds of question:
+- A clarification (a typo, a unit, a date, an unclear sentence): change only what the reply clarifies, with the smallest edit that makes the answer say what the founder confirmed (for example add "MRR" after a figure, or replace "Diagnose" with "Discuss" if they say it was a typo).
+- An offer to expand on something: add what the founder wrote, in their words (typos and grammar fixed), where it fits in the answer, normally right after the sentence it expands.
+Keep everything else exactly as it is. If a reply leaves a clarification unclear, change nothing and report it in "unresolved". A skipped question changes nothing. Do not add anything the founder did not say.
 
 Reply with JSON only: {"items": [{"id": <item id>, "answer": "...", "note": "what changed, a few words"}], "unresolved": ["<item heading>: what is still unclear"]}`;
 
