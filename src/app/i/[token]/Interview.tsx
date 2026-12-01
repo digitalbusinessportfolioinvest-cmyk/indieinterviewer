@@ -107,7 +107,7 @@ export default function Interview({ token }: { token: string }) {
           m.kind === "deep_intro" ? (
             <div key={m.id} className="section-break">
               <div className="section-break-title">Deep Dive · Optional</div>
-              <div className="section-break-sub">The public interview is done. Reply &quot;skip&quot; to any question you&apos;d rather not answer.</div>
+              <div className="section-break-sub">The public interview is done. Reply &quot;skip&quot; to any question you&apos;d rather not answer. At the end you can review and edit all your answers before sending.</div>
               <div className="bubble interviewer">{m.content}</div>
             </div>
           ) : (
@@ -160,7 +160,7 @@ export default function Interview({ token }: { token: string }) {
             <div className="row" style={{ marginTop: 8 }}>
               <span className="muted small">
                 {clarifying ? 'Reply "skip" if you\'d rather leave it as it is. ' : state.openQuestion?.layer === "deep" ? 'Optional: reply "skip" to skip this question. ' : ""}
-                Saved as you go. You can close this page and come back with the same link.
+                Saved as you go. Before sending, you can review and edit every answer. You can close this page and come back with the same link.
               </span>
               <span className="spacer" />
               <button onClick={send} disabled={busy || !text.trim()}>{busy ? "Sending…" : "Send"}</button>
