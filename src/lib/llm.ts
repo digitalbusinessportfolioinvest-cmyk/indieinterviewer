@@ -70,8 +70,8 @@ Decide whether the answer is too short or incomplete to be publishable for this 
 Be sparing: most answers need no follow-up, and a founder who gets a follow-up on every question feels interrogated. Do NOT follow up when:
 - the founder says the question doesn't apply to their case or explains why they can't say more (for example, they took over or bought a business that was already running, so they didn't validate or launch it themselves);
 - the founder's reply to a previous follow-up repeats what they already said or says "as I said": that means they have nothing more to add;
-- the answer gives the reader the gist, even if briefly.
-A second follow-up is only for when the reply to the first one ignored it entirely or was empty; if they answered it, even in a line, move on.
+- the answer is already clear and gives the reader the gist, even if briefly.
+A second follow-up is fine when the answer is still unclear or thin after the first one. But if the founder is sidestepping (repeating themselves, deflecting, saying it doesn't apply or that they'd rather not go further), respect it and move on.
 
 Rules for Deep Dive questions: judge them with the same standard as the public interview and follow up when an answer is thin, vague or a bare list with no explanation. The founder shares only what they are comfortable with and numbers are always optional: ask for context, reasons or examples, never insist on figures they chose not to give, and never follow up on an answer that is just "skip".
 
