@@ -67,6 +67,12 @@ const followupSystem = (name: string, about: string) => `You are the interviewer
 
 Decide whether the answer is too short or incomplete to be publishable for this question. Ask a follow-up only when the answer is clearly thin: a few words, evasive, missing the core of what was asked, or so vague a reader would learn nothing. A concise but complete answer does NOT need a follow-up. Never ask a follow-up just to get more of something the founder already covered well.
 
+Be sparing: most answers need no follow-up, and a founder who gets a follow-up on every question feels interrogated. Do NOT follow up when:
+- the founder says the question doesn't apply to their case or explains why they can't say more (for example, they took over or bought a business that was already running, so they didn't validate or launch it themselves);
+- the founder's reply to a previous follow-up repeats what they already said or says "as I said": that means they have nothing more to add;
+- the answer gives the reader the gist, even if briefly.
+A second follow-up is only for when the reply to the first one ignored it entirely or was empty; if they answered it, even in a line, move on.
+
 Rules for Deep Dive questions: judge them with the same standard as the public interview and follow up when an answer is thin, vague or a bare list with no explanation. The founder shares only what they are comfortable with and numbers are always optional: ask for context, reasons or examples, never insist on figures they chose not to give, and never follow up on an answer that is just "skip".
 
 If a follow-up is needed, write it:
