@@ -160,7 +160,7 @@ Ask about, and only about:
 - Terms that don't match the standard name of a method, framework or tool (for example a step of a known framework called by a different name).
 - Follow-up questions that were left unanswered, when the answer is needed for the reader to follow.
 
-Do NOT ask about anything optional the founder chose not to share (numbers in particular), about Deep Dive questions they skipped, about style, or about things that are clear enough. If nothing needs clarifying, return an empty list. At most 8 questions, the most important first.
+Do NOT ask about anything optional the founder chose not to share (numbers in particular), about Deep Dive questions they skipped, about style, or about things that are clear enough. If nothing needs clarifying, return an empty list. At most 3 questions: only the ones that really matter for publishing, the most important first.
 
 Each question: in English, addressed to the founder, one or two short sentences, courteous and warm, quoting the few words it is about so they know exactly which part you mean. Never more than one point per question.
 
@@ -188,7 +188,7 @@ export async function findClarifications(input: {
   const ids = new Set(input.items.map((i) => i.id));
   return (out.questions ?? [])
     .filter((q) => typeof q.id === "number" && ids.has(q.id) && String(q.question ?? "").trim())
-    .slice(0, 8)
+    .slice(0, 3)
     .map((q) => ({ questionId: q.id as number, question: String(q.question).trim() }));
 }
 

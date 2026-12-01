@@ -289,21 +289,23 @@ export async function closingStep(token: string, action: "photo_done" | "photo_s
   const [claimed] = await sql`UPDATE interviews SET closing_step = 'clarify', updated_at = now() WHERE id = ${i.id} AND closing_step = 'photo' RETURNING id`;
   if (!claimed) return { ok: true };
   await addMessage(i.id, "founder", "note", action === "photo_done" ? "Done with the images." : "No photo, thanks.");
-  const questionsToAsk = await clarificationsFor(i).catch((err) => {
+  const found = await clarificationsFor(i).catch((err) => {
     // If the model is unavailable the founder is not held up: the editor's checklist will carry the doubts instead.
     console.error("[clarify] skipped:", err instanceof Error ? err.message : err);
     return [] as Clarification[];
   });
-  if (questionsToAsk.length) {
-    await sql`UPDATE interviews SET clarifications = ${sql.json(questionsToAsk as never)}, clarify_mode = 'live', updated_at = now() WHERE id = ${i.id}`;
-    await addMessage(i.id, "interviewer", "note", CLARIFY_INTRO_LIVE(questionsToAsk.length));
-    await addMessage(i.id, "interviewer", "clarify", questionsToAsk[0].question, questionsToAsk[0].questionId);
-    return { ok: true };
-  }
-  await addMessage(i.id, "interviewer", "note", REVIEW_ASK);
-  await sql`UPDATE interviews SET closing_step = 'review_ask', updated_at = now() WHERE id = ${i.id}`;
+  // At most three clarifications, then always the chance to add anything we didn't ask about.
+  const questionsToAsk: Clarification[] = [...found.slice(0, 3), { questionId: ADD_QUESTION_ID, question: ADD_QUESTION }];
+  await sql`UPDATE interviews SET clarifications = ${sql.json(questionsToAsk as never)}, clarify_mode = 'live', updated_at = now() WHERE id = ${i.id}`;
+  if (found.length) await addMessage(i.id, "interviewer", "note", CLARIFY_INTRO_LIVE(Math.min(found.length, 3)));
+  await addMessage(i.id, "interviewer", "clarify", questionsToAsk[0].question, questionsToAsk[0].questionId > 0 ? questionsToAsk[0].questionId : null);
   return { ok: true };
 }
+
+/** The last question of the clarification round: anything the founder wants to add. Its reply becomes an item of its own. */
+export const ADD_QUESTION_ID = -1;
+export const ADD_HEADING = "Anything else you'd like to add?";
+const ADD_QUESTION = `One last thing: is there anything else you'd like to add, something we didn't ask about? Reply "skip" if not.`;
 
 const CLARIFY_INTRO_LIVE = (n: number) =>
   `Before you send it, ${n === 1 ? "one quick question" : `${n} quick questions`} so we publish exactly what you mean and don't have to guess. Reply "skip" to any you'd rather leave as it is.`;
@@ -352,17 +354,17 @@ async function answerClarification(i: Interview, text: string): Promise<SubmitRe
   if (i.clarify_mode === "live" && i.status !== "in_progress") return { ok: false, error: "This interview is not open for answers." };
   const c = list[k];
   const skipped = isSkip(text);
-  await addMessage(i.id, "founder", "clarify_answer", text, c.questionId);
+  await addMessage(i.id, "founder", "clarify_answer", text, c.questionId > 0 ? c.questionId : null);
   list[k] = skipped ? { ...c, skipped: true } : { ...c, answer: text };
   // During the interview the reply also joins the saved answer, like a follow-up reply, so the founder sees it on the review screen.
-  if (!skipped && i.clarify_mode === "live") {
+  if (!skipped && i.clarify_mode === "live" && c.questionId > 0) {
     await sql`UPDATE answers SET text = CASE WHEN text = '' THEN ${text} ELSE text || E'\n\n' || ${text} END, updated_at = now()
       WHERE interview_id = ${i.id} AND question_id = ${c.questionId}`;
   }
   const next = list.find((x) => x.answer === undefined && !x.skipped);
   if (next) {
     await sql`UPDATE interviews SET clarifications = ${sql.json(list as never)}, updated_at = now() WHERE id = ${i.id}`;
-    await addMessage(i.id, "interviewer", "clarify", next.question, next.questionId);
+    await addMessage(i.id, "interviewer", "clarify", next.question, next.questionId > 0 ? next.questionId : null);
     return { ok: true };
   }
   if (i.clarify_mode === "live") {
@@ -503,6 +505,14 @@ export async function generateDraft(interviewId: number) {
     heading: a.prompt,
     answer: a.text,
   }));
+  // What the founder added at the end, when asked if there was anything else: its own item, before the closing question.
+  const added = (i.clarifications ?? []).find((c) => c.questionId === ADD_QUESTION_ID && c.answer?.trim());
+  if (added) {
+    const at = items.findIndex((it) => it.layer === "closing");
+    const lastPublic = [...items].reverse().find((it) => it.layer === "public");
+    const extra: DraftItem = { questionId: ADD_QUESTION_ID, layer: "public", section: lastPublic?.section ?? null, original: ADD_HEADING, heading: ADD_HEADING, answer: added.answer!.trim() };
+    if (at === -1) items.push(extra); else items.splice(at, 0, extra);
+  }
   const dropped: { heading: string; reason: string }[] = [];
   const failures: string[] = [];
   let pending: string[] = [];
@@ -514,7 +524,10 @@ export async function generateDraft(interviewId: number) {
     const conv = await conversations(interviewId);
     const ed = await editAnswers({
       interviewId,
-      items: items.map((it) => ({ id: it.questionId, question: it.original, saved: it.answer, conversation: conv.get(it.questionId) ?? [] })),
+      items: items.map((it) => ({
+        id: it.questionId, question: it.original, saved: it.answer,
+        conversation: it.questionId === ADD_QUESTION_ID ? [{ role: "interviewer question", text: ADD_QUESTION }, { role: "founder", text: it.answer }] : conv.get(it.questionId) ?? [],
+      })),
     });
     pending = ed.pending;
     gaps = ed.gaps;
