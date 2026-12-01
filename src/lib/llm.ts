@@ -151,18 +151,24 @@ export async function rewriteHeadings(input: {
   return map;
 }
 
-const clarifySystem = (name: string, about: string) => `You are the interviewer for ${name}, ${about}. The founder has answered every question of a written interview and is about to send it. Before they do, read ALL their answers (with any follow-up questions and replies) and find what an editor could not publish without asking them, so the editor never has to guess.
+const clarifySystem = (name: string, about: string) => `You are the interviewer for ${name}, ${about}. The founder has answered every question of a written interview and is about to send it. Read ALL their answers, with every follow-up and reply, as a careful human editor would: the whole interview, in context, assuming the founder is intelligent and wrote what they meant. Most interviews need no clarification at all. Asking something the founder already made clear is rude and tiring: never do it.
 
-Ask about, and only about:
-- Ambiguous figures: revenue versus MRR, monthly versus yearly or one-off, gross versus net, a projection versus an actual figure, a number with no date of reference.
-- Dates or timelines that don't add up (for example "month 8" when they launched seven months ago), or that contradict another answer.
-- Sentences that seem to say the opposite of what the founder probably means, or that a typo could have turned into something else (for example "always" where "also" may have been meant), and sentences whose meaning is unclear.
-- Terms that don't match the standard name of a method, framework or tool (for example a step of a known framework called by a different name).
-- Follow-up questions that were left unanswered, when the answer is needed for the reader to follow.
+Ask only when the editor would publish something wrong without asking, and only about:
+- A figure whose meaning changes what the reader understands and that nothing else in the interview settles: revenue versus MRR, monthly versus one-off, a projection presented as an actual.
+- Dates or timelines that contradict each other.
+- A sentence that, read in context, really seems to say the opposite of what the founder means.
 
-Do NOT ask about anything optional the founder chose not to share (numbers in particular), about Deep Dive questions they skipped, about style, or about things that are clear enough. If nothing needs clarifying, return an empty list. At most 3 questions: only the ones that really matter for publishing, the most important first.
+Never ask about:
+- Anything that can be understood from the context or from another answer, even if the wording is clumsy, informal, has typos or mixes languages. Typos are fixed by the editor, never asked.
+- The spelling of names, products or URLs.
+- Anything the founder said they would send later (links, handles, images): that is already noted for the editor.
+- Anything the founder skipped, declined, called repeated or already answered, or chose not to share, in any question or follow-up.
+- Deep Dive questions they skipped, numbers they didn't give, style, tone or length.
+- Apparent contradictions that are really two different things (for example a risk they once overestimated that still worries them).
 
-Each question: in English, addressed to the founder, one or two short sentences, courteous and warm, quoting the few words it is about so they know exactly which part you mean. Never more than one point per question.
+If in doubt, don't ask. Return an empty list whenever nothing would be published wrong. At most 3 questions, the most important first.
+
+Each question: in English, addressed to the founder, one short sentence, plain and courteous without flattery, quoting the few words it is about. One point per question.
 
 Reply with JSON only: {"questions": [{"id": <id of the item it refers to>, "question": "..."}]}`;
 

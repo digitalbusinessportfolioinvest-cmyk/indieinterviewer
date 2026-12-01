@@ -127,3 +127,26 @@ export const questionnaires = [
   questions.splice(at + 1, 0, { layer: "deep", section: "Strategic", prompt: "How are you protecting yourself against that?" });
   questionnaires.push({ ...v1, version: "v2", questions });
 }
+
+// Indie Hustle v3: the Deep Dive asked three questions per block on the same topic, which in a chat,
+// one at a time, felt repetitive. One question per block, with the other angles as guidance.
+{
+  const v2 = questionnaires.find((q) => q.newsletter === "indie-hustle" && q.version === "v2");
+  const keep = (start) => v2.questions.find((q) => q.layer === "deep" && q.prompt.startsWith(start));
+  const deep = [
+    { layer: "deep", section: "Inflection Points", prompt: "What single decision changed the growth curve, and what told you it was really working?", helper: "The metric that mattered beyond vanity numbers, and when growth started feeling predictable instead of lucky." },
+    keep("Walk us through how customers actually find you today."),
+    keep("The numbers that actually matter."),
+    { layer: "deep", section: "How It Actually Runs", prompt: "How many hours a week does this take you, and what would break first if you disappeared for 30 days?", helper: "What's systemized and what still needs your hands on it." },
+    { layer: "deep", section: "AI & Tools", prompt: "Which AI tool or automation has had the biggest impact on your business, and what are you watching for the next 6 months?" },
+    { layer: "deep", section: "Risk Reassessment", prompt: "Which risk did you misjudge early on, and what could realistically hurt your growth in the next 12 months?" },
+    { layer: "deep", section: "Strategic Outlook", prompt: "Lifestyle business or building to scale? Have you thought about an exit, and what would double the valuation?" },
+  ];
+  if (deep.some((q) => !q)) throw new Error("Indie Hustle v3: a kept Deep Dive question was not found in v2");
+  const questions = [
+    ...v2.questions.filter((q) => q.layer === "public"),
+    ...deep,
+    ...v2.questions.filter((q) => q.layer === "closing"),
+  ];
+  questionnaires.push({ ...v2, version: "v3", questions });
+}
